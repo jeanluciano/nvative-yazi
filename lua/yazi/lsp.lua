@@ -1,4 +1,5 @@
 local api, lsp = vim.api, vim.lsp
+local async = vim.async
 local path = require('yazi.path')
 local M = {}
 
@@ -58,14 +59,30 @@ local function operation(client, key, items)
   if #files > 0 then return { client = client, method = method, params = { files = files } } end
 end
 
-local function snapshot()
-  local ticks = {}
+-- Yazi already moved these files. While their old buffer names are needed
+-- for will* edits, Neovim 0.13's watcher can observe the removal first.
+local function snapshot(items)
+  local ticks, pending = {}, {}
   for _, buf in ipairs(api.nvim_list_bufs()) do
     if api.nvim_buf_is_loaded(buf) then
-      ticks[api.nvim_buf_get_name(buf)] = { buf = buf, tick = api.nvim_buf_get_changedtick(buf) }
+      local name = api.nvim_buf_get_name(buf)
+      ticks[name] = { buf = buf, tick = api.nvim_buf_get_changedtick(buf) }
+      for _, item in ipairs(items) do
+        if path.under(name, item.from) then
+          pending[#pending + 1] = api.nvim_create_autocmd('FileChangedShell', {
+            buffer = buf,
+            callback = function(ev)
+              if vim.v.fcs_reason ~= 'deleted' or api.nvim_buf_get_name(ev.buf) ~= name then
+                vim.v.fcs_choice = 'ask'
+              end
+            end,
+          })
+          break
+        end
+      end
     end
   end
-  return ticks
+  return ticks, pending
 end
 
 local function position(p)
@@ -113,6 +130,41 @@ local function apply(client, result, ticks, edited)
   end
 end
 
+-- Only the requests overlap. The caller still applies edits in client order.
+local function request(op)
+  local ok, err, result = async.pawait(function(done)
+    local answered = false
+    local sent, id = op.client:request(op.method, op.params, function(failure, response)
+      answered = true
+      done(failure, response)
+    end)
+    if not sent then return done('Could not send ' .. op.method) end
+    return {
+      close = function(_, closed)
+        if not answered and id then op.client:cancel_request(id) end
+        closed()
+      end,
+    }
+  end)
+  if not ok or err then
+    op.error = type(err) == 'table' and err.message or err
+  else
+    op.result = result
+  end
+end
+
+local function collect(requests)
+  for _, op in ipairs(requests) do async.run(request, op) end
+end
+
+local function await_requests(requests)
+  local ok, err = pcall(async.timeout, 1000, async.run(collect, requests))
+  -- Cancelling the deadline timer can resume us in a libuv close callback.
+  async.await(vim.schedule)
+  if not ok then vim.notify('Yazi: LSP file operations: ' .. tostring(err), vim.log.levels.WARN) end
+end
+
+---@async
 function M.before(kind, items)
   local clients = lsp.get_clients()
   table.sort(clients, function(a,b) return a.id < b.id end)
@@ -126,16 +178,16 @@ function M.before(kind, items)
   end
   if #requests == 0 then return recipients end
   -- Disk changes already happened. A failed request cannot veto local sync.
-  local ticks, edited = snapshot(), {}
-  local deadline = vim.uv.hrtime() + 1e9
+  local ticks, pending = snapshot(items)
+  local ok, err = pcall(await_requests, requests)
+  for _, id in ipairs(pending) do pcall(api.nvim_del_autocmd, id) end
+  if not ok then error(err, 0) end
+  local edited = {}
   for _, op in ipairs(requests) do
-    local remaining = math.floor((deadline - vim.uv.hrtime()) / 1e6)
-    if remaining <= 0 then warn(op.client, 'File operation timed out'); break end
-    local ok, response, err = pcall(op.client.request_sync, op.client, op.method, op.params, remaining)
-    if not ok or not response or response.err then
-      warn(op.client, not ok and response or err or vim.inspect(response.err))
-    elseif response.result and response.result ~= vim.NIL then
-      local applied, reason = pcall(apply, op.client, response.result, ticks, edited)
+    if op.error then
+      warn(op.client, op.error)
+    elseif op.result and op.result ~= vim.NIL then
+      local applied, reason = pcall(apply, op.client, op.result, ticks, edited)
       if not applied then warn(op.client, reason) end
     end
   end

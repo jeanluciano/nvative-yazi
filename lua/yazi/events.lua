@@ -76,27 +76,20 @@ local function read(s, stream)
   end
 end
 
--- A synchronous LSP request can pump both watcher and job-exit callbacks.
--- Finish the current batch before starting another or handing off the chooser.
-local function drain(s, stream)
-  if stream.draining then
-    stream.pending = true
-    return
+-- A single reader owns the cursor across LSP waits. Notifications while it
+-- is busy need no queue: the next read continues through the latest EOF.
+local function consume(s, stream)
+  while stream.watcher do
+    vim.async.await(function(resume) stream.wake = resume end)
+    if stream.error then error(stream.error) end
+    read(s, stream)
   end
-  stream.draining = true
-  repeat
-    stream.pending = false
-    local ok, err = pcall(read, s, stream)
-    if not ok then
-      stream.failed = true
-      s.on_error('Reading Yazi events: ' .. tostring(err))
-    end
-  until not stream.pending or stream.failed
-  stream.draining = false
-  if stream.done then
-    local done = stream.done
-    stream.done = nil
-    done()
+end
+
+local function wake(stream)
+  if stream.wake then
+    vim.schedule(stream.wake)
+    stream.wake = nil
   end
 end
 
@@ -111,6 +104,7 @@ function M.close(s)
   local stream = s.stream
   if not stream then return end
   unwatch(stream)
+  if stream.task then stream.task:close() end
   if stream.fd then uv.fs_close(stream.fd) end
   stream.fd, s.stream = nil, nil
 end
@@ -119,12 +113,8 @@ function M.stop(s, done)
   local stream = s.stream
   if not stream then return done() end
   unwatch(stream)
-  stream.done = done
-  if stream.failed and not stream.draining then
-    stream.done = nil
-    return done()
-  end
-  drain(s, stream)
+  stream.task:on_complete(done)
+  wake(stream)
 end
 
 function M.start(s)
@@ -136,19 +126,12 @@ function M.start(s)
   assert(stream.watcher:start(file, {}, function(err, _, flags)
     if not stream.watcher then return end
     if err or flags.rename then stream.error = err or 'event file moved or removed' end
-    if stream.scheduled then return end
-    stream.scheduled = true
-    vim.schedule(function()
-      stream.scheduled = false
-      if not stream.watcher or stream.failed then return end
-      if stream.error then
-        unwatch(stream)
-        s.on_error('Watching Yazi events: ' .. stream.error)
-      else
-        drain(s, stream)
-      end
-    end)
+    wake(stream)
   end))
+  stream.task = vim.async.run('Yazi events', consume, s, stream)
+  stream.task:on_complete(function(err)
+    if err and not s.closed then s.on_error('Reading Yazi events: ' .. tostring(err)) end
+  end)
   local kinds = 'cd,hover,tab,rename,move,bulk-rename,delete,trash'
   if s.quick then kinds = kinds .. ',nvim-quick-open' end
   return {

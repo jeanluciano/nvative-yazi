@@ -1,5 +1,8 @@
 local api, uv = vim.api, vim.uv
 local sync = require('yazi.sync')
+local function apply(kind, items)
+  return vim.async.run(sync.apply, kind, items):wait(2000)
+end
 local root = vim.fn.getcwd() .. '/lsp space'
 vim.fn.mkdir(root)
 local old, new, use = root..'/old.lua', root..'/new.lua', root..'/use.lua'
@@ -25,7 +28,9 @@ local function cmd(dispatch)
       elseif method == 'shutdown' then cb(nil,nil)
       elseif method:match('^workspace/will') then
         record(method,params)
-        if response ~= 'timeout' then
+        if type(response) == 'function' then
+          response(cb)
+        else
           local result = response
           vim.schedule(function() cb(nil,result) end)
         end
@@ -38,7 +43,7 @@ local function cmd(dispatch)
       return true
     end,
     is_closing = function() return closed end,
-    terminate = function() closed=true end,
+    terminate = function() closed=true; dispatch.on_exit(0,0) end,
   }
 end
 local id = assert(vim.lsp.start({name='yazi-test',root_dir=root,cmd=cmd}))
@@ -48,7 +53,7 @@ local edits = {{range={start={line=0,character=9},['end']={line=0,character=12}}
 response = {changes={[use_uri]=edits}}
 local function rename(from,to)
   assert(uv.fs_rename(from,to))
-  sync.apply('rename',{{from=from,to=to}})
+  apply('rename',{{from=from,to=to}})
 end
 rename(old,new)
 local function check(method, expected)
@@ -76,12 +81,39 @@ assert(api.nvim_buf_get_lines(ref,0,1,false)[1]=='require("new")')
 response = {documentChanges={{textDocument={uri=use_uri},edits=bad},{kind='delete',uri=use_uri}}}
 rename(old,new)
 assert(uv.fs_stat(use) and api.nvim_buf_get_lines(ref,0,1,false)[1]=='require("new")')
-response = 'timeout'
+local late
+response = function(cb) late = cb end
 rename(new,old)
 assert(api.nvim_buf_get_name(buf)==old and #seen['workspace/didRenameFiles']==4)
+assert(#seen['$/cancelRequest']==1)
+assert(not vim.fn.execute('messages'):find('E211:',1,true))
+assert(#api.nvim_get_autocmds({event='FileChangedShell',buffer=buf}) == 0)
+late(nil, {changes={[use_uri]=bad}})
+assert(api.nvim_buf_get_lines(ref,0,1,false)[1]=='require("new")')
+
+-- The first client can't finish until the second has been queried. Reply
+-- in reverse order; only the first client's edit should be applied.
+local other = assert(vim.lsp.start({name='yazi-other',root_dir=root,cmd=cmd}))
+assert(vim.wait(1000,function() return vim.lsp.buf_is_attached(buf,other) end))
+local first
+response = function(cb)
+  if not first then first = cb; return end
+  cb(nil, {changes={[use_uri]=bad}})
+  first(nil, {changes={[use_uri]={{range=edits[1].range,newText='ref'}}}})
+end
+rename(old,new)
+assert(api.nvim_buf_get_lines(ref,0,1,false)[1]=='require("ref")')
+vim.lsp.get_client_by_id(other):stop(true)
+assert(vim.wait(1000,function() return vim.lsp.get_client_by_id(other) == nil end))
+response = function(cb)
+  api.nvim_buf_set_lines(ref,0,1,false,{'user edit'})
+  cb(nil,{changes={[use_uri]=bad}})
+end
+rename(new,old)
+assert(api.nvim_buf_get_lines(ref,0,1,false)[1]=='user edit')
 response = vim.NIL
 assert(uv.fs_unlink(old))
-sync.apply('delete',{{from=old}})
+apply('delete',{{from=old}})
 check('willDelete',{uri=pair.oldUri})
 check('didDelete',{uri=pair.oldUri})
 assert(not api.nvim_buf_is_valid(buf))

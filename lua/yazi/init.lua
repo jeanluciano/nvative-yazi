@@ -149,6 +149,7 @@ local function launch(s)
 end
 
 function M.open(mode)
+  if vim.fn.has('nvim-0.13') == 0 then return warn('Neovim 0.13 or newer is required') end
   if active then
     if active.win and api.nvim_win_is_valid(active.win) then
       api.nvim_set_current_win(active.win)

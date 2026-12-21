@@ -68,7 +68,11 @@ local function selection(current, cwd)
 end
 
 function M.entries(mode, last)
-  local cwd, current = vim.fn.getcwd(), file(api.nvim_get_current_win())
+  local origin = api.nvim_get_current_win()
+  local cwd, current = vim.fn.getcwd(), file(origin)
+  if mode == 'quick' then
+    return { current or cwd }, {}, current and vim.fs.dirname(current) or cwd
+  end
   local first, reveal
   if mode == 'cwd' then
     first = cwd
@@ -85,17 +89,18 @@ function M.entries(mode, last)
     end
   end
   first = first or current or cwd
-  local base = uv.fs_stat(first).type == 'directory' and first or vim.fs.dirname(first)
+  local directory = first == cwd or (first ~= current and (uv.fs_stat(first) or {}).type == 'directory')
+  local base = directory and first or vim.fs.dirname(first)
   local entries, visible, seen = { first }, {}, {}
-  if mode ~= 'quick' then
-    local function add(path)
-      if not path or seen[path] then return end
-      seen[path] = true
-      visible[#visible + 1] = path
-      if first ~= path and #entries < 9 then entries[#entries + 1] = path end
-    end
-    add(current)
-    for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do add(file(win)) end
+  local function add(path)
+    if not path or seen[path] then return end
+    seen[path] = true
+    visible[#visible + 1] = path
+    if first ~= path and #entries < 9 then entries[#entries + 1] = path end
+  end
+  add(current)
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if win ~= origin then add(file(win)) end
   end
   return entries, visible, base, reveal
 end

@@ -69,6 +69,7 @@ local function run(quick)
     if body.id == 4 then
       append('tab' .. addr .. '{"id":6}\ntab' .. addr .. '{"id":7}')
       events.stop(s, finish)
+      vim.async.sleep(5)
       received[#received + 1] = 'returned'
     end
   end

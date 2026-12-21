@@ -114,6 +114,7 @@ local function reconcile(rewrite)
   end
 end
 
+---@async
 function M.apply(kind, items)
   local rewrite = rewriter(items)
   local recipients = lsp.before(kind, items)

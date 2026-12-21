@@ -62,6 +62,7 @@ for _, command in ipairs({ 'Yazi quick', 'Yazi' }) do
   vim.cmd(command)
   local picker, term = api.nvim_get_current_win(), api.nvim_get_current_buf()
   assert(picker ~= origin_win and vim.bo[term].buftype == 'terminal')
+  vim.cmd.stopinsert()
   api.nvim_set_current_win(split)
   assert(vim.wait(2500, function() return not api.nvim_buf_is_valid(term) end), 'Yazi did not close on focus loss')
   assert(not api.nvim_win_is_valid(picker) and api.nvim_get_current_win() == split)

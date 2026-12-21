@@ -12,5 +12,5 @@ if not ok then
   print(err)
   vim.cmd('cquit 1')
 end
-print('yazi-native-ok')
+print('nvative-yazi-ok')
 vim.cmd('qa!')
