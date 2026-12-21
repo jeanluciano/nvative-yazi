@@ -1,0 +1,42 @@
+local path = require('yazi.path')
+local cwd = vim.fn.getcwd()
+local function eq(a, b) assert(vim.deep_equal(a,b), vim.inspect(a)..' ~= '..vim.inspect(b)) end
+local dir = cwd .. '/files'
+vim.fn.mkdir(dir)
+local name = 'ñ $HOME @#%,|.lua'
+local f = dir .. '/' .. name
+vim.fn.writefile({}, f)
+vim.fn.writefile({}, cwd .. '/' .. name)
+eq(path.local_path(vim.uri_from_fname(f)), f)
+eq(path.local_path('search://foo/'..f), f)
+eq(path.local_path('fd://foo/@params/'..f), f)
+eq(path.local_path('sftp://host/'..f), nil)
+eq(path.local_path(vim.NIL), nil)
+eq(path.relative(dir,dir), '.')
+eq(path.relative(dir,cwd), '..')
+eq(path.relative(dir,cwd..'/s/b'), '../s/b')
+eq(path.entries('quick'), {cwd})
+vim.fn.writefile({name, 'missing'}, dir..'/origin')
+vim.cmd.edit('files/origin')
+vim.cmd('normal! V')
+eq(path.entries('visual')[1], f)
+vim.cmd('normal! \27jV')
+eq(path.entries('visual')[1], dir..'/origin')
+vim.cmd('normal! \27')
+vim.o.lines = 55
+vim.cmd.split()
+for i = 1, 10 do
+  vim.fn.writefile({}, 'split'..i)
+  vim.cmd.split('split'..i)
+end
+local entries, visible = path.entries()
+eq(#entries,9)
+eq(#visible,11)
+eq(entries[1], cwd..'/split10')
+eq(path.entries('quick'), {cwd..'/split10'})
+local args, _, base, reveal = path.entries('toggle',{hover=dir})
+eq({args[1],base,reveal}, {cwd,cwd,dir})
+vim.cmd.only()
+vim.cmd.enew()
+vim.api.nvim_buf_set_name(0, 'sftp://host/nonlocal')
+eq(path.entries('quick'), {cwd})
